@@ -8,6 +8,9 @@ import runpod
 
 def handler(job):
     data = job["input"]
+    if data.get("mode") == "full":
+        from full_pipeline import process
+        return process(data)
     prefix = data["prefix"]
     if not re.fullmatch(r"videera-transfer/[a-f0-9-]{36}", prefix):
         raise ValueError("Invalid transfer prefix")
