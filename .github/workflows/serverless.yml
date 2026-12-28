@@ -21,7 +21,7 @@ jobs:
       - name: Compile, build and test with real FFmpeg
         run: |
           set -euo pipefail
-          python -m py_compile serverless/handler.py serverless/test_handler.py
+          python -m py_compile serverless/handler.py serverless/full_pipeline.py serverless/test_handler.py
           docker build -t videera-serverless-test serverless
           docker run --rm --entrypoint python -v "$PWD/serverless:/tests:ro" -w /tests videera-serverless-test -m unittest -v test_handler
       - name: Publish tested Serverless image
