@@ -1,0 +1,39 @@
+name: Build Serverless worker
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - serverless/**
+      - .github/workflows/serverless.yml
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: serverless-image-main
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Compile, build and test with real FFmpeg
+        run: |
+          set -euo pipefail
+          python -m py_compile serverless/handler.py serverless/test_handler.py
+          docker build -t videera-serverless-test serverless
+          docker run --rm --entrypoint python -v "$PWD/serverless:/tests:ro" -w /tests videera-serverless-test -m unittest -v test_handler
+      - name: Publish tested Serverless image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag videera-serverless-test "$IMAGE:serverless-$GITHUB_SHA"
+          docker tag videera-serverless-test "$IMAGE:serverless"
+          docker push "$IMAGE:serverless-$GITHUB_SHA"
+          docker push "$IMAGE:serverless"
+          docker logout ghcr.io
+          echo "Image: $IMAGE:serverless-$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
