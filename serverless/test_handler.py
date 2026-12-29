@@ -11,6 +11,12 @@ import handler
 class Response:
     def __init__(self, data=b""):
         self.data = data
+        self.status_code = 200
+        self.text = ""
+        self.headers = {}
+
+    def close(self):
+        pass
 
     def __enter__(self):
         return self
@@ -60,11 +66,15 @@ class WorkerTest(unittest.TestCase):
                                          "BUNNY_STORAGE_ZONE": "test", "BUNNY_API_KEY": "fake"}), \
                     patch("requests.get", return_value=Response(content)), \
                     patch("requests.put", side_effect=upload):
-                handler.handler({"input": {"mode": "full", "prefix": prefix, "remote": remote,
+                report = handler.handler({"input": {"mode": "full", "prefix": prefix, "remote": remote,
+                    "upload_concurrency": 36,
                     "video_key": "11" * 32, "plan": {"steps": steps, "audio": False,
                     "normalized": "normalized.mp4", "duration": 2, "segment_duration": 4,
                     "stream": {"width": 320, "height": 180}}}})
             base = "https://storage.example/test/"
+            self.assertEqual(report["upload_concurrency"], 36)
+            self.assertGreaterEqual(report["peak_active_uploads"], 1)
+            self.assertLessEqual(report["peak_active_uploads"], report["uploaded_files"])
             result = json.loads(store[base + prefix + "/result.json"])
             self.assertEqual(result["segment_count"], 1)
             self.assertEqual(len(result["keys"]), 3)

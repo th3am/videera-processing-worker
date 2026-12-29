@@ -10,10 +10,13 @@ import subprocess
 import tempfile
 import time
 import requests
+from upload_pool import normalize_concurrency, upload_files
+from bunny_upload import put_with_retry, BunnyUploadError
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 
 def process(data):
+    concurrency = normalize_concurrency(data.get("upload_concurrency", 36))
     prefix, remote, plan = data["prefix"], data["remote"], data["plan"]
     if not re.fullmatch(r"videera-transfer/[a-f0-9-]{36}", prefix):
         raise ValueError("Invalid transfer prefix")
@@ -26,15 +29,19 @@ def process(data):
     headers = {"AccessKey": os.environ["BUNNY_API_KEY"]}
 
     def put(path, body):
-        response = requests.put(base + "/" + path, data=body, headers=headers, timeout=(30, 3600))
-        response.raise_for_status()
+        put_with_retry(base + "/" + path, body, headers,
+                       secrets=(data["video_key"],), transport=requests)
 
     last_update = [0]
 
     def progress(stage, percent, force=False):
         if not force and time.monotonic() - last_update[0] < 5:
             return
-        put(prefix + "/progress.json", json.dumps({"stage": stage, "percent": int(percent)}).encode())
+        try:
+            put(prefix + "/progress.json", json.dumps({"stage": stage, "percent": int(percent)}).encode())
+        except BunnyUploadError:
+            # Telemetry failure must not invalidate successfully uploaded video assets.
+            print(json.dumps({"event": "progress_upload_unavailable", "stage": stage}), flush=True)
         last_update[0] = time.monotonic()
 
     with tempfile.TemporaryDirectory() as work:
@@ -145,14 +152,17 @@ def process(data):
             with open(local, "rb") as f:
                 put(remote + "/" + os.path.relpath(local, work), f)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            futures = [pool.submit(upload, file) for file in uploads]
-            for n, future in enumerate(concurrent.futures.as_completed(futures)):
-                future.result()
-                progress("uploading_to_bunny", 90 + 8 * (n + 1) / len(uploads))
+        print(json.dumps({"event": "bunny_upload_started", "upload_concurrency": concurrency,
+                          "files": len(uploads)}), flush=True)
+        upload_metrics = upload_files(
+            uploads, upload, concurrency,
+            lambda done, total: progress("uploading_to_bunny", 90 + 8 * done / total)
+        )
+        print(json.dumps({"event": "bunny_upload_completed", **upload_metrics}), flush=True)
         # Publish completion metadata LAST; Laravel must commit it before marking ready.
         put(prefix + "/result.json", json.dumps({
-            "keys": keys, "segment_count": count, "duration": duration, "storage_bytes": storage_bytes
+            "keys": keys, "segment_count": count, "duration": duration, "storage_bytes": storage_bytes,
+            **upload_metrics,
         }).encode())
         progress("finalizing", 98, True)
-        return {"complete": True, "segment_count": count}
+        return {"complete": True, "segment_count": count, **upload_metrics}
